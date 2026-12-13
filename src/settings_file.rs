@@ -71,6 +71,10 @@ fn decode(text: &str) -> Settings {
             "numeral_bold" => read_number(value, &mut settings.clock.numeral_bold),
             "numeral_visible" => read_number(value, &mut settings.clock.numeral_visible),
             "snap_to_edges" => read_number(value, &mut settings.clock.snap_to_edges),
+            #[cfg(windows)]
+            "topmost_refresh_minutes" => {
+                read_number(value, &mut settings.clock.topmost_refresh_minutes)
+            }
             "rim_width" if value.eq_ignore_ascii_case("auto") => settings.clock.rim_width = None,
             "rim_width" => {
                 if let Ok(width) = value.parse() {
@@ -129,6 +133,8 @@ fn encode(settings: &Settings) -> String {
     line("numeral_bold", &clock.numeral_bold);
     line("numeral_visible", &clock.numeral_visible);
     line("snap_to_edges", &clock.snap_to_edges);
+    #[cfg(windows)]
+    line("topmost_refresh_minutes", &clock.topmost_refresh_minutes);
     line(
         "rim_width",
         &clock
@@ -150,4 +156,28 @@ fn encode(settings: &Settings) -> String {
 
 fn enum_name(value: &impl Serialize) -> String {
     ron::to_string(value).expect("settings enum serializes to an INI value")
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_interval_defaults_for_old_or_invalid_settings() {
+        assert_eq!(decode("[clock]\n").clock.topmost_refresh_minutes.get(), 30);
+        for invalid in ["0", "-1", "65536", "abc"] {
+            let settings = decode(&format!("[clock]\ntopmost_refresh_minutes={invalid}"));
+            assert_eq!(settings.clock.topmost_refresh_minutes.get(), 30);
+        }
+    }
+
+    #[test]
+    fn refresh_interval_round_trips_with_other_settings() {
+        let settings =
+            decode("[clock]\ntopmost_refresh_minutes=15\nalways_on_top=false\ndiameter=200");
+        let loaded = decode(&encode(&settings));
+        assert_eq!(loaded.clock.topmost_refresh_interval().as_secs(), 900);
+        assert_eq!(loaded.clock.diameter, 200);
+        assert!(!loaded.always_on_top);
+    }
 }

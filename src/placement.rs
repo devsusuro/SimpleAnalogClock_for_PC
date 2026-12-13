@@ -167,13 +167,13 @@ impl Drag {
             ctx.request_repaint_after(Duration::from_millis(50));
             return true;
         }
-        if !down && snap_to_edges {
-            if let Some(position) = Placement::current(ctx, frame)
+        if !down
+            && snap_to_edges
+            && let Some(position) = Placement::current(ctx, frame)
                 .filter(|p| Some(p.clock.min) != self.origin)
                 .and_then(Placement::snapped_position)
-            {
-                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
-            }
+        {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
         }
         false
     }
@@ -249,6 +249,27 @@ fn window_handle(frame: &eframe::Frame) -> Option<windows_sys::Win32::Foundation
         return None;
     };
     Some(handle.hwnd.get() as _)
+}
+
+#[cfg(windows)]
+pub fn refresh_always_on_top(frame: &eframe::Frame) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos,
+    };
+    if let Some(handle) = window_handle(frame) {
+        // Refresh the actual Z order without activating or moving the clock.
+        unsafe {
+            SetWindowPos(
+                handle,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
+            );
+        }
+    }
 }
 
 #[cfg(windows)]

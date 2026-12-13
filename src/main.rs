@@ -5,6 +5,8 @@ mod language;
 mod placement;
 mod settings_file;
 
+#[cfg(windows)]
+use std::num::NonZeroU16;
 use std::{
     ops::RangeInclusive,
     time::{Duration, Instant},
@@ -37,13 +39,20 @@ const MAX_NUMERAL_SIZE: u8 = 125;
 const UI_FONT_SIZE: f32 = 11.0 * 96.0 / 72.0;
 const MENU_FONT_SIZE: f32 = 12.0 * 96.0 / 72.0;
 const MENU_SIZE: egui::Vec2 = egui::vec2(150.0, 162.0);
+#[cfg(windows)]
+const DEFAULT_TOPMOST_REFRESH_MINUTES: NonZeroU16 = NonZeroU16::new(30).unwrap();
 
 fn options_size(language: Language) -> egui::Vec2 {
     let width = match language {
         Language::Korean => 374.0,
         Language::English => 424.0,
     };
-    egui::vec2(width, 564.0)
+    let size = egui::vec2(width, 554.0);
+    if cfg!(windows) {
+        size + egui::vec2(64.0, 36.0)
+    } else {
+        size
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
@@ -83,6 +92,8 @@ struct ClockOptions {
     diameter: u16,
     hands: HandStyle,
     snap_to_edges: bool,
+    #[cfg(windows)]
+    topmost_refresh_minutes: NonZeroU16,
     rim_width: Option<u8>,
     numeral_font: NumeralFont,
     hand_width: u8,
@@ -99,6 +110,8 @@ impl Default for ClockOptions {
             diameter: DEFAULT_DIAMETER,
             hands: HandStyle::default(),
             snap_to_edges: true,
+            #[cfg(windows)]
+            topmost_refresh_minutes: DEFAULT_TOPMOST_REFRESH_MINUTES,
             rim_width: Some(DEFAULT_RIM_WIDTH),
             numeral_font: NumeralFont::default(),
             hand_width: HandAppearance::default().width_percent,
@@ -110,6 +123,11 @@ impl Default for ClockOptions {
 }
 
 impl ClockOptions {
+    #[cfg(windows)]
+    fn topmost_refresh_interval(self) -> Duration {
+        Duration::from_secs(u64::from(self.topmost_refresh_minutes.get()) * 60)
+    }
+
     fn normalize(&mut self) {
         self.diameter = self.diameter.clamp(MIN_DIAMETER, MAX_DIAMETER);
         self.hand_width = self.hand_width.clamp(MIN_HAND_WIDTH, MAX_HAND_WIDTH);
@@ -184,6 +202,10 @@ impl Default for Settings {
 
 struct OptionsDialog {
     draft: ClockOptions,
+    #[cfg(windows)]
+    topmost_refresh_input: String,
+    #[cfg(windows)]
+    topmost_refresh_invalid: bool,
     zone_filter: String,
     focus_on_open: bool,
     position: Option<egui::Pos2>,
@@ -230,14 +252,14 @@ fn option_slider<T: egui::emath::Numeric>(
         steps += ui.input_mut(|input| {
             let mut steps = 0.0;
             input.events.retain(|event| {
-                if let egui::Event::MouseWheel { unit, delta, .. } = event {
-                    if delta.y != 0.0 {
-                        steps += match unit {
-                            egui::MouseWheelUnit::Line => delta.y,
-                            _ => delta.y.signum(),
-                        };
-                        return false;
-                    }
+                if let egui::Event::MouseWheel { unit, delta, .. } = event
+                    && delta.y != 0.0
+                {
+                    steps += match unit {
+                        egui::MouseWheelUnit::Line => delta.y,
+                        _ => delta.y.signum(),
+                    };
+                    return false;
                 }
                 true
             });
@@ -259,6 +281,19 @@ fn option_slider<T: egui::emath::Numeric>(
 }
 
 impl OptionsDialog {
+    fn warning(&self, language: Language) -> Option<&'static str> {
+        #[cfg(windows)]
+        if self.topmost_refresh_invalid {
+            return Some(language.text("1~65535분을 입력하세요.", "Enter 1 to 65535 minutes."));
+        }
+        self.save_failed.then(|| {
+            language.text(
+                "INI 설정 파일을 저장할 수 없습니다.",
+                "Could not save the INI settings file.",
+            )
+        })
+    }
+
     fn show(
         &mut self,
         ctx: &egui::Context,
@@ -268,9 +303,13 @@ impl OptionsDialog {
     ) -> Option<bool> {
         let mut result = None;
         let title = language.text("옵션", "Options");
+        let mut size = options_size(language);
+        if self.warning(language).is_some() {
+            size.y += 28.0;
+        }
         let viewport = viewport
             .with_title(format!("{APP_NAME} — {title}"))
-            .with_inner_size(options_size(language))
+            .with_inner_size(size)
             .with_resizable(false);
         let viewport = if let Some(position) = self.position {
             viewport.with_position(position)
@@ -287,6 +326,9 @@ impl OptionsDialog {
                         .show(ctx, |ui| {
                             result = self.contents(ui, preview, language);
                         });
+                    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+                        result = Some(false);
+                    }
                     return;
                 }
                 if self.focus_on_open {
@@ -331,6 +373,7 @@ impl OptionsDialog {
         });
         ui.separator();
 
+        ui.spacing_mut().item_spacing.y = 6.0;
         egui::Grid::new("options_grid")
             .num_columns(2)
             .spacing(egui::vec2(12.0, 13.0))
@@ -488,49 +531,95 @@ impl OptionsDialog {
                     );
                     ui.end_row();
                 }
-            });
-        if self.save_failed {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                language.text(
-                    "INI 설정 파일을 저장할 수 없습니다.",
-                    "Could not save the INI settings file.",
-                ),
-            );
-        }
-        let button_height = ui.spacing().interact_size.y.max(
-            ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y,
-        );
-        ui.add_space((ui.available_height() - button_height).max(10.0));
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = ui
-                .painter()
-                .layout_no_wrap(
-                    "확확확".to_owned(),
-                    egui::TextStyle::Button.resolve(ui.style()),
-                    Color32::PLACEHOLDER,
-                )
-                .size()
-                .x;
-            let cancel = ui.button(language.text("취소", "Cancel"));
-            let confirm = ui.button(language.text("확인(Enter)", "OK (Enter)"));
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if ui.button(language.text("초기화", "Reset")).clicked() {
-                    self.draft = ClockOptions::default();
-                    self.zone_filter.clear();
-                    ui.ctx().request_repaint();
+                #[cfg(windows)]
+                {
+                    ui.label(
+                        language.text("항상 위 새로고침 시간", "Always on Top Refresh Interval"),
+                    );
+                    ui.horizontal(|ui| {
+                        let input = ui.add(
+                            egui::TextEdit::singleline(&mut self.topmost_refresh_input)
+                                .desired_width(64.0),
+                        );
+                        if input.changed() {
+                            self.topmost_refresh_invalid = false;
+                        }
+                        ui.label(language.text("분", "min"));
+                    });
+                    ui.end_row();
                 }
             });
-            if confirm.clicked() || enter_pressed {
-                Some(true)
-            } else if cancel.clicked() {
-                Some(false)
-            } else {
-                None
-            }
-        })
-        .inner
+        let standard_height = ui.spacing().interact_size.y.max(
+            ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y,
+        );
+        let button_height = standard_height * 1.5;
+        let min_button_size = egui::vec2(0.0, button_height);
+
+        let result = ui
+            .allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), button_height),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = ui
+                        .painter()
+                        .layout_no_wrap(
+                            "확확확".to_owned(),
+                            egui::TextStyle::Button.resolve(ui.style()),
+                            Color32::PLACEHOLDER,
+                        )
+                        .size()
+                        .x;
+                    let cancel = ui.add(
+                        egui::Button::new(language.text("취소", "Cancel"))
+                            .min_size(min_button_size),
+                    );
+                    let confirm = ui.add(
+                        egui::Button::new(language.text("확인(Enter)", "OK (Enter)"))
+                            .min_size(min_button_size),
+                    );
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(language.text("초기화", "Reset"))
+                                    .min_size(min_button_size),
+                            )
+                            .clicked()
+                        {
+                            self.draft = ClockOptions::default();
+                            #[cfg(windows)]
+                            {
+                                self.topmost_refresh_input =
+                                    self.draft.topmost_refresh_minutes.to_string();
+                                self.topmost_refresh_invalid = false;
+                            }
+                            self.zone_filter.clear();
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                    if cancel.clicked() {
+                        Some(false)
+                    } else if confirm.clicked() || enter_pressed {
+                        #[cfg(windows)]
+                        {
+                            let Ok(minutes) = self.topmost_refresh_input.trim().parse() else {
+                                self.topmost_refresh_invalid = true;
+                                ui.ctx().request_repaint();
+                                return None;
+                            };
+                            self.draft.topmost_refresh_minutes = minutes;
+                            self.topmost_refresh_invalid = false;
+                        }
+                        Some(true)
+                    } else {
+                        None
+                    }
+                },
+            )
+            .inner;
+        if let Some(warning) = self.warning(language) {
+            ui.colored_label(ui.visuals().error_fg_color, warning);
+        }
+        result
     }
 }
 
@@ -778,6 +867,8 @@ struct ClockApp {
     dialog: Option<OptionsDialog>,
     menu: Option<ClockMenu>,
     drag: Option<Drag>,
+    #[cfg(windows)]
+    last_topmost_refresh: Instant,
 }
 
 impl ClockApp {
@@ -811,9 +902,6 @@ impl ClockApp {
                 }
             });
         }
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
-        set_window_level(&cc.egui_ctx, settings.always_on_top);
-
         Self {
             settings,
             settings_file,
@@ -823,6 +911,8 @@ impl ClockApp {
             dialog: None,
             menu: None,
             drag: None,
+            #[cfg(windows)]
+            last_topmost_refresh: Instant::now(),
         }
     }
 
@@ -844,6 +934,10 @@ impl ClockApp {
             MenuAction::ToggleTop => {
                 self.settings.always_on_top = !self.settings.always_on_top;
                 set_window_level(ctx, self.settings.always_on_top);
+                #[cfg(windows)]
+                {
+                    self.last_topmost_refresh = Instant::now();
+                }
                 self.persist(true);
             }
             MenuAction::SetOpacity(value) => {
@@ -864,6 +958,10 @@ impl ClockApp {
                 let position = placement.map(|p| p.options_position(size + egui::vec2(16.0, 44.0)));
                 let dialog = self.dialog.get_or_insert(OptionsDialog {
                     draft: self.settings.clock,
+                    #[cfg(windows)]
+                    topmost_refresh_input: self.settings.clock.topmost_refresh_minutes.to_string(),
+                    #[cfg(windows)]
+                    topmost_refresh_invalid: false,
                     zone_filter: String::new(),
                     focus_on_open: true,
                     position,
@@ -950,10 +1048,10 @@ impl eframe::App for ClockApp {
             self.drag = None;
         }
 
-        if let Some(menu) = &mut self.menu {
-            if let Some(action) = menu.show(ctx, &self.settings) {
-                self.handle_menu(ctx, action, placement);
-            }
+        if let Some(menu) = &mut self.menu
+            && let Some(action) = menu.show(ctx, &self.settings)
+        {
+            self.handle_menu(ctx, action, placement);
         }
 
         if let Some(dialog) = &mut self.dialog {
@@ -981,6 +1079,10 @@ impl eframe::App for ClockApp {
                         }
                         return;
                     }
+                    #[cfg(windows)]
+                    if previous.clock.topmost_refresh_minutes != draft.topmost_refresh_minutes {
+                        self.last_topmost_refresh = Instant::now();
+                    }
                     if was_resized {
                         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
                     }
@@ -991,6 +1093,17 @@ impl eframe::App for ClockApp {
                 }
                 self.dialog = None;
             }
+        }
+
+        #[cfg(windows)]
+        if self.settings.always_on_top
+            && self.menu.is_none()
+            && self.dialog.is_none()
+            && self.drag.is_none()
+            && self.last_topmost_refresh.elapsed() >= self.settings.clock.topmost_refresh_interval()
+        {
+            placement::refresh_always_on_top(frame);
+            self.last_topmost_refresh = Instant::now();
         }
     }
 
@@ -1033,6 +1146,10 @@ fn main() -> eframe::Result {
         .with_decorations(false)
         .with_transparent(true)
         .with_icon(dial::icon());
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        viewport = viewport.with_window_level(window_level(settings.always_on_top));
+    }
     #[cfg(windows)]
     {
         viewport = viewport.with_taskbar(false);
