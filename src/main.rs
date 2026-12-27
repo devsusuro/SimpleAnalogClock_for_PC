@@ -876,8 +876,6 @@ struct ClockApp {
     drag: Option<Drag>,
     #[cfg(windows)]
     last_topmost_refresh: Instant,
-    #[cfg(windows)]
-    size_requested: bool,
 }
 
 impl ClockApp {
@@ -922,32 +920,7 @@ impl ClockApp {
             drag: None,
             #[cfg(windows)]
             last_topmost_refresh: Instant::now(),
-            #[cfg(windows)]
-            size_requested: false,
         }
-    }
-
-    /// Something outside the app can resize the window after it appears (seen as 119 -> 136 px),
-    /// also shifting it to stay on screen. Undo both, using the position from the previous frame.
-    /// Ask once per change, so a refused request is not repeated every frame.
-    #[cfg(windows)]
-    fn restore_window_size(&mut self, ctx: &egui::Context) {
-        let size = self.settings.clock.window_size();
-        let (inner_rect, minimized) = ctx.input(|input| {
-            let viewport = input.viewport();
-            (viewport.inner_rect, viewport.minimized == Some(true))
-        });
-        let resized = !minimized
-            && inner_rect.is_some_and(|rect| {
-                (rect.size() - size).abs().max_elem() * ctx.pixels_per_point() > 1.0
-            });
-        if resized && !self.size_requested {
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-            if let Some(position) = self.settings.position {
-                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
-            }
-        }
-        self.size_requested = resized;
     }
 
     fn persist(&mut self, explicit: bool) {
@@ -1018,9 +991,12 @@ impl eframe::App for ClockApp {
         let (time, next_tick) = self.settings.clock.time();
         ctx.request_repaint_after(next_tick);
         #[cfg(windows)]
-        if self.drag.is_none() {
-            placement::keep_clock_on_screen(frame);
-            self.restore_window_size(ctx);
+        {
+            let side = self.settings.clock.window_size().x * ctx.pixels_per_point();
+            placement::keep_clock_square(frame, side.round() as i32);
+            if self.drag.is_none() {
+                placement::keep_clock_on_screen(frame);
+            }
         }
         let placement = Placement::current(ctx, frame);
         if let Some(placement) = placement {

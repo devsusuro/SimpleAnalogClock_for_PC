@@ -292,6 +292,48 @@ pub fn keep_clock_on_screen(frame: &eframe::Frame) {
     }
 }
 
+/// Something outside the app widens a small clock window right after it appears (119 -> 136 px),
+/// which makes the clock jump. Reject that change before it is applied.
+#[cfg(windows)]
+pub fn keep_clock_square(frame: &eframe::Frame, side: i32) {
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+    if let (Some(handle), Ok(side)) = (window_handle(frame), usize::try_from(side)) {
+        // Called on the window's own thread. Repeated calls only update `side`.
+        unsafe { SetWindowSubclass(handle, Some(reject_widening), 1, side) };
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn reject_widening(
+    handle: windows_sys::Win32::Foundation::HWND,
+    message: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    id: usize,
+    side: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::{
+        Shell::{DefSubclassProc, RemoveWindowSubclass},
+        WindowsAndMessaging::{
+            SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS, WM_NCDESTROY, WM_WINDOWPOSCHANGING,
+        },
+    };
+    // Windows passes a valid, writable WINDOWPOS with WM_WINDOWPOSCHANGING.
+    unsafe {
+        if message == WM_WINDOWPOSCHANGING {
+            let change = &mut *(lparam as *mut WINDOWPOS);
+            let side = side as i32;
+            // The app always asks for a square, so only the outside request matches this.
+            if change.flags & SWP_NOSIZE == 0 && change.cy == side && change.cx > side {
+                change.flags |= SWP_NOSIZE | SWP_NOMOVE;
+            }
+        } else if message == WM_NCDESTROY {
+            RemoveWindowSubclass(handle, Some(reject_widening), id);
+        }
+        DefSubclassProc(handle, message, wparam, lparam)
+    }
+}
+
 #[cfg(windows)]
 fn limit_clock_position(
     clock: windows_sys::Win32::Foundation::RECT,
