@@ -1,6 +1,6 @@
 # Simple Analog Clock for PC
 
-Version 0.1.19 · Analog desktop clock for Windows, macOS, and Linux
+Version 0.2 · Analog desktop clock for Windows, macOS, and Linux
 
 To use the Windows x64 release, run `Simple Analog Clock for PC.exe`. See the build instructions below to compile it from source. The app starts in Korean by default.
 

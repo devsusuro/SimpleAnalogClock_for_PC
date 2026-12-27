@@ -1,6 +1,6 @@
 # Simple Analog Clock for PC
 
-버전 0.1.19 · Windows, macOS, Linux용 아날로그 데스크톱 시계
+버전 0.2 · Windows, macOS, Linux용 아날로그 데스크톱 시계
 
 Windows x64 배포본은 `Simple Analog Clock for PC.exe`를 실행하면 됩니다. 이 소스에서 직접 빌드하는 방법은 아래에 있습니다.
 

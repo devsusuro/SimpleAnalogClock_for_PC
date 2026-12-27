@@ -38,9 +38,15 @@ const MIN_NUMERAL_SIZE: u8 = 70;
 const MAX_NUMERAL_SIZE: u8 = 125;
 const UI_FONT_SIZE: f32 = 11.0 * 96.0 / 72.0;
 const MENU_FONT_SIZE: f32 = 12.0 * 96.0 / 72.0;
-const MENU_SIZE: egui::Vec2 = egui::vec2(150.0, 162.0);
+const MENU_SIZE: egui::Vec2 = egui::vec2(150.0, 189.0);
 #[cfg(windows)]
 const DEFAULT_TOPMOST_REFRESH_MINUTES: NonZeroU16 = NonZeroU16::new(30).unwrap();
+
+/// The Cargo version without a trailing ".0" patch number: "0.2.0" is shown as "v0.2".
+fn version_label() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    format!("v{}", version.strip_suffix(".0").unwrap_or(version))
+}
 
 fn options_size(language: Language) -> egui::Vec2 {
     let width = match language {
@@ -815,6 +821,7 @@ fn clock_menu(
 ) -> Option<MenuAction> {
     menu_font(ui);
     let language = settings.language;
+    ui.weak(version_label());
     if let Some(action) = show_submenu(ui, Submenu::Language) {
         return Some(action);
     }
@@ -869,6 +876,8 @@ struct ClockApp {
     drag: Option<Drag>,
     #[cfg(windows)]
     last_topmost_refresh: Instant,
+    #[cfg(windows)]
+    size_requested: bool,
 }
 
 impl ClockApp {
@@ -913,7 +922,32 @@ impl ClockApp {
             drag: None,
             #[cfg(windows)]
             last_topmost_refresh: Instant::now(),
+            #[cfg(windows)]
+            size_requested: false,
         }
+    }
+
+    /// Something outside the app can resize the window after it appears (seen as 119 -> 136 px),
+    /// also shifting it to stay on screen. Undo both, using the position from the previous frame.
+    /// Ask once per change, so a refused request is not repeated every frame.
+    #[cfg(windows)]
+    fn restore_window_size(&mut self, ctx: &egui::Context) {
+        let size = self.settings.clock.window_size();
+        let (inner_rect, minimized) = ctx.input(|input| {
+            let viewport = input.viewport();
+            (viewport.inner_rect, viewport.minimized == Some(true))
+        });
+        let resized = !minimized
+            && inner_rect.is_some_and(|rect| {
+                (rect.size() - size).abs().max_elem() * ctx.pixels_per_point() > 1.0
+            });
+        if resized && !self.size_requested {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            if let Some(position) = self.settings.position {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
+            }
+        }
+        self.size_requested = resized;
     }
 
     fn persist(&mut self, explicit: bool) {
@@ -986,6 +1020,7 @@ impl eframe::App for ClockApp {
         #[cfg(windows)]
         if self.drag.is_none() {
             placement::keep_clock_on_screen(frame);
+            self.restore_window_size(ctx);
         }
         let placement = Placement::current(ctx, frame);
         if let Some(placement) = placement {
@@ -1046,6 +1081,11 @@ impl eframe::App for ClockApp {
             .is_some_and(|drag| !drag.update(ctx, frame, self.settings.clock.snap_to_edges))
         {
             self.drag = None;
+            // Windows can end the session without calling `on_exit`, so save the new position now.
+            if let Some(placement) = Placement::current(ctx, frame) {
+                self.settings.position = Some(placement.clock.min);
+            }
+            self.persist(false);
         }
 
         if let Some(menu) = &mut self.menu
@@ -1067,7 +1107,7 @@ impl eframe::App for ClockApp {
                     let size = draft.window_size();
                     let was_resized = previous.clock.window_size() != size;
                     let position = placement
-                        .filter(|_| was_resized && previous.clock.diameter == draft.diameter)
+                        .filter(|_| was_resized)
                         .map(|placement| placement.resized_clock_position(size));
                     self.settings.clock = draft;
                     self.settings.position = position.or(previous.position);
